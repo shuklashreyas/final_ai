@@ -262,5 +262,8 @@ class RandomForest:
         return self
 
     def predict(self, X):
-        """Student: implement majority-vote across self.trees"""
-        raise NotImplementedError("RandomForest.predict not implemented (student task)")
+        """Return the majority vote per row, choosing class 0 on ties."""
+        if not self.trees:
+            raise ValueError("RandomForest must be fitted before prediction")
+        votes = np.asarray([tree.predict(X) for tree in self.trees])
+        return (votes.sum(axis=0) > len(self.trees) / 2).astype(int)

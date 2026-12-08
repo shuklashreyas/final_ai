@@ -1,7 +1,12 @@
+from pathlib import Path
+
 import numpy as np
+import pandas as pd
 import pytest
 
-from student_project import DecisionTree, RandomForest
+from student_project import (
+    DecisionTree, RandomForest, load_data, preprocess_data, train_gb_pipeline,
+)
 
 
 def test_tree_fit_selects_useful_feature():
@@ -132,3 +137,63 @@ def test_forest_fit_rejects_invalid_parameters(kwargs):
 def test_forest_fit_rejects_invalid_data(X, y):
     with pytest.raises(ValueError):
         RandomForest().fit(X, y)
+
+
+@pytest.mark.parametrize("labels,expected", [
+    ([[0, 1], [1, 1], [0, 0]], [0, 1]),
+    ([[1, 1], [0, 0]], [0, 0]),
+    ([[0, 1]], [0, 1]),
+    ([[1, 1], [1, 1], [0, 0]], [1, 1]),
+])
+def test_forest_predict_votes_per_row_with_deterministic_ties(labels, expected):
+    model = RandomForest(n_estimators=len(labels))
+    model.trees = [DecisionTree().fit([[0], [1]], y) for y in labels]
+    np.testing.assert_array_equal(model.predict([[0], [1]]), expected)
+    assert model.predict(np.empty((0, 1))).shape == (0,)
+
+
+def test_forest_predict_requires_fit():
+    with pytest.raises(ValueError, match="fitted"):
+        RandomForest().predict([[0]])
+
+
+@pytest.mark.parametrize("X", [[0, 1], [[0, 1]], [[np.nan]], [[np.inf]]])
+def test_forest_predict_rejects_invalid_data(X):
+    model = RandomForest(n_estimators=2).fit([[0], [1]], [0, 1])
+    with pytest.raises(ValueError):
+        model.predict(X)
+
+
+def test_forest_end_to_end_with_dataframes_and_repeatable_predictions():
+    X = pd.DataFrame({"feature": [0] * 20 + [1] * 20})
+    y = pd.Series([0] * 20 + [1] * 20)
+    model = RandomForest(n_estimators=5, max_depth=2).fit(X, y)
+    expected = model.predict(X)
+    np.testing.assert_array_equal(expected, y)
+    np.testing.assert_array_equal(model.fit(X, y).predict(X), expected)
+    np.testing.assert_array_equal(model.fit(X, 1 - y).predict(X), 1 - y)
+
+
+@pytest.mark.parametrize("filename", ["student-mat-mini.csv", "student-mat.csv"])
+def test_forest_metrics_on_bundled_datasets(filename):
+    from sklearn.metrics import f1_score, roc_auc_score
+    from sklearn.model_selection import train_test_split
+
+    path = Path(__file__).resolve().parents[1] / "datasets" / filename
+    # Match the public-test flow; this is not a leakage-free evaluation.
+    processed = preprocess_data(load_data(path))
+    Xtr, Xte, ytr, yte = train_test_split(
+        processed.drop(columns="at_risk"), processed["at_risk"],
+        test_size=0.3, random_state=42, stratify=processed["at_risk"],
+    )
+    gb = train_gb_pipeline(Xtr, ytr)
+    rf = RandomForest(n_estimators=5, max_depth=4, sample_size=min(64, len(Xtr)))
+    rf.fit(Xtr, ytr)
+    f1_gb = f1_score(yte, gb.predict(Xte), zero_division=0)
+    f1_rf = f1_score(yte, rf.predict(Xte), zero_division=0)
+    rf_scores = np.mean([tree.predict(Xte) for tree in rf.trees], axis=0)
+    auc_gb = roc_auc_score(yte, gb.predict_proba(Xte)[:, 1])
+    auc_rf = roc_auc_score(yte, rf_scores)
+    print(f"{filename}: GB F1={f1_gb:.3f} AUC={auc_gb:.3f}; RF F1={f1_rf:.3f} AUC={auc_rf:.3f}")
+    assert f1_rf >= 0.30 or f1_rf >= f1_gb - 0.15
+    assert auc_rf > 0.50
