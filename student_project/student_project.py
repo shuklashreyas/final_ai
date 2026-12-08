@@ -239,8 +239,27 @@ class RandomForest:
         self.trees = []
 
     def fit(self, X, y):
-        """Student: implement bagging + DecisionTree training"""
-        raise NotImplementedError("RandomForest.fit not implemented (student task)")
+        """Train each tree on an independent sample of rows with replacement."""
+        X, y = np.asarray(X, dtype=float), np.asarray(y)
+        if X.ndim != 2 or 0 in X.shape or not np.isfinite(X).all():
+            raise ValueError("X must be a nonempty, finite numeric matrix")
+        if y.ndim != 1 or len(y) != len(X) or not np.isin(y, [0, 1]).all():
+            raise ValueError("y must contain one binary label per row of X")
+        if self.n_estimators <= 0:
+            raise ValueError("n_estimators must be positive")
+        sample_size = len(X) if self.sample_size is None else self.sample_size
+        if not isinstance(sample_size, (int, np.integer)) or sample_size <= 0:
+            raise ValueError("sample_size must be a positive integer or None")
+
+        rng = np.random.default_rng(self.random_state)
+        trees = []
+        for _ in range(self.n_estimators):
+            indices = rng.choice(len(X), size=sample_size, replace=True)
+            tree = DecisionTree(max_depth=self.max_depth)
+            tree.fit(X[indices], y[indices])
+            trees.append(tree)
+        self.trees = trees
+        return self
 
     def predict(self, X):
         """Student: implement majority-vote across self.trees"""

@@ -78,3 +78,57 @@ def test_tree_predict_rejects_invalid_data(X):
     model = DecisionTree().fit([[0], [1]], [0, 1])
     with pytest.raises(ValueError):
         model.predict(X)
+
+
+@pytest.mark.parametrize("sample_size", [None, 5, 20])
+def test_forest_fit_bootstraps_paired_rows_and_replaces_old_trees(monkeypatch, sample_size):
+    X = np.arange(12).reshape(-1, 1)
+    y = np.arange(12) % 2
+    samples = []
+    original_fit = DecisionTree.fit
+
+    def record_fit(tree, rows, labels):
+        samples.append(rows[:, 0].astype(int).copy())
+        np.testing.assert_array_equal(labels, y[samples[-1]])
+        return original_fit(tree, rows, labels)
+
+    monkeypatch.setattr(DecisionTree, "fit", record_fit)
+    model = RandomForest(n_estimators=3, max_depth=2, sample_size=sample_size)
+    assert model.fit(X, y) is model
+    assert len(model.trees) == 3
+    assert len({id(tree) for tree in model.trees}) == 3
+    assert all(isinstance(tree, DecisionTree) and tree.max_depth == 2 for tree in model.trees)
+    assert all(len(sample) == (12 if sample_size is None else sample_size) for sample in samples)
+    assert any(len(np.unique(sample)) < len(sample) for sample in samples)
+    assert not np.array_equal(samples[0], samples[1])
+
+    old_trees = model.trees[:]
+    model.fit(X, y)
+    assert len(model.trees) == 3
+    assert all(tree not in old_trees for tree in model.trees)
+    for first, repeated in zip(samples[:3], samples[3:]):
+        np.testing.assert_array_equal(first, repeated)
+
+    model.random_state = 7
+    model.fit(X, y)
+    assert any(not np.array_equal(a, b) for a, b in zip(samples[:3], samples[6:]))
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"n_estimators": 0}, {"n_estimators": -1},
+    {"sample_size": 0}, {"sample_size": -1}, {"sample_size": 1.5},
+    {"max_depth": -1},
+])
+def test_forest_fit_rejects_invalid_parameters(kwargs):
+    with pytest.raises(ValueError):
+        RandomForest(**kwargs).fit([[0], [1]], [0, 1])
+
+
+@pytest.mark.parametrize("X,y", [
+    ([], []), ([[], []], [0, 1]), ([0, 1], [0, 1]),
+    ([[0], [1]], [0]), ([[0]], [[0]]),
+    ([[np.nan]], [0]), ([[np.inf]], [0]), ([[0]], [2]),
+])
+def test_forest_fit_rejects_invalid_data(X, y):
+    with pytest.raises(ValueError):
+        RandomForest().fit(X, y)
