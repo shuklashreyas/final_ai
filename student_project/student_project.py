@@ -36,13 +36,21 @@ def load_data(path=None):
 
     Currently this function is left as a TODO for you to implement.
     """
-    # Helpful explicit error rather than returning None
-    # Students should implement the loading logic described above.
-    raise NotImplementedError(
-        "load_data() is not implemented. Please load 'student-mat-mini.csv' (repo root) "
-        "or 'datasets/student-mat-mini.csv' and return a pandas DataFrame. "
-        "See scripts/generate_mini_dataset.py for generating the mini CSV."
-    )
+    if path is None:
+        root = Path(__file__).resolve().parents[1]
+        candidates = [
+            root / "student-mat-mini.csv",
+            root / "datasets" / "student-mat-mini.csv",
+            root / "datasets" / "student-mat.csv",
+            root / "student-mat.csv",
+        ]
+        path = next((p for p in candidates if p.exists()), None)
+        if path is None:
+            raise FileNotFoundError(f"No dataset found; looked in: {[str(p) for p in candidates]}")
+    path = Path(path)
+    # The full UCI file is ';'-separated; the mini file is ','-separated.
+    sep = "," if "mini" in path.name else ";"
+    return pd.read_csv(path, sep=sep)
 
 
 # -------------------------
