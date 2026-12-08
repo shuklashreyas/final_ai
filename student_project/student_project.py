@@ -155,8 +155,55 @@ class DecisionTree:
         self.tree = None
 
     def fit(self, X, y):
-        """Student: implement recursive split building and store in self.tree"""
-        raise NotImplementedError("DecisionTree.fit not implemented (student task)")
+        """Build a binary classification tree using weighted Gini impurity."""
+        X, y = np.asarray(X, dtype=float), np.asarray(y)
+        if X.ndim != 2 or 0 in X.shape or not np.isfinite(X).all():
+            raise ValueError("X must be a nonempty, finite numeric matrix")
+        if y.ndim != 1 or len(y) != len(X) or not np.isin(y, [0, 1]).all():
+            raise ValueError("y must contain one binary label per row of X")
+        if self.max_depth is not None and (
+            not isinstance(self.max_depth, (int, np.integer)) or self.max_depth < 0
+        ):
+            raise ValueError("max_depth must be a nonnegative integer or None")
+
+        def build(rows, labels, depth):
+            prediction = int(np.bincount(labels.astype(int), minlength=2).argmax())
+            if np.all(labels == labels[0]) or (
+                self.max_depth is not None and depth >= self.max_depth
+            ):
+                return prediction
+
+            best_score, best_split = float("inf"), None
+            for feature in range(rows.shape[1]):
+                values = np.unique(rows[:, feature])
+                for threshold in values[:-1] / 2 + values[1:] / 2:
+                    left = rows[:, feature] <= threshold
+                    n_left = int(left.sum())
+                    if n_left == 0 or n_left == len(labels):
+                        continue
+                    p_left, p_right = labels[left].mean(), labels[~left].mean()
+                    score = (
+                        n_left * 2 * p_left * (1 - p_left)
+                        + (len(labels) - n_left) * 2 * p_right * (1 - p_right)
+                    ) / len(labels)
+                    if score < best_score:
+                        best_score = score
+                        best_split = (feature, threshold, left)
+
+            if best_split is None:
+                return prediction
+            # Allow a zero-gain split so interactions such as XOR can be learned.
+            feature, threshold, left = best_split
+            return {
+                "feature": feature,
+                "threshold": threshold,
+                "left": build(rows[left], labels[left], depth + 1),
+                "right": build(rows[~left], labels[~left], depth + 1),
+            }
+
+        self.tree = build(X, y, 0)
+        self.n_features_in_ = X.shape[1]
+        return self
 
     def predict(self, X):
         """Student: implement prediction traversal using self.tree"""
