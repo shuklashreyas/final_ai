@@ -206,8 +206,22 @@ class DecisionTree:
         return self
 
     def predict(self, X):
-        """Student: implement prediction traversal using self.tree"""
-        raise NotImplementedError("DecisionTree.predict not implemented (student task)")
+        """Traverse the fitted tree and return one binary label per row."""
+        if self.tree is None:
+            raise ValueError("DecisionTree must be fitted before prediction")
+        X = np.asarray(X, dtype=float)
+        if X.ndim != 2 or X.shape[1] != self.n_features_in_:
+            raise ValueError("X must have the same number of features as training data")
+        if not np.isfinite(X).all():
+            raise ValueError("X must contain only finite numeric values")
+        predictions = []
+        for row in X:
+            node = self.tree
+            while isinstance(node, dict):
+                branch = "left" if row[node["feature"]] <= node["threshold"] else "right"
+                node = node[branch]
+            predictions.append(node)
+        return np.asarray(predictions, dtype=int)
 
 
 class RandomForest:
