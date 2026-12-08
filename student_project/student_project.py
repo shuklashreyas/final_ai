@@ -90,7 +90,21 @@ def preprocess_data(df):
 
     NOTE: Tests assert target is exactly (G3 < 10) and will fail if you change it.
     """
-    raise NotImplementedError("preprocess_data(df) not implemented. See docstring for expected contract.")
+    y = (df["G3"] < 10).astype(int)
+    # The mini CSV ships a precomputed at_risk; drop it so the target never leaks into features.
+    X = df.drop(columns=["G1", "G2", "G3", "at_risk"], errors="ignore")
+
+    num_cols = X.select_dtypes(include=np.number).columns
+    cat_cols = X.columns.difference(num_cols)
+    X[num_cols] = X[num_cols].fillna(X[num_cols].median())
+    for c in cat_cols:
+        X[c] = X[c].fillna(X[c].mode().iloc[0])
+
+    X = pd.get_dummies(X, columns=list(cat_cols), dtype=int)
+    span = (X.max() - X.min()).replace(0, 1)
+    X = (X - X.min()) / span
+    X["at_risk"] = y
+    return X
 
 
 # -------------------------
