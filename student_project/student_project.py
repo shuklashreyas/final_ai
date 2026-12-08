@@ -37,6 +37,7 @@ def load_data(path=None):
     Currently this function is left as a TODO for you to implement.
     """
     if path is None:
+        # Resolve from the repo root so this works no matter where pytest is run from.
         root = Path(__file__).resolve().parents[1]
         candidates = [
             root / "student-mat-mini.csv",
@@ -44,6 +45,7 @@ def load_data(path=None):
             root / "datasets" / "student-mat.csv",
             root / "student-mat.csv",
         ]
+        # First existing file wins, in the documented fallback order.
         path = next((p for p in candidates if p.exists()), None)
         if path is None:
             raise FileNotFoundError(f"No dataset found; looked in: {[str(p) for p in candidates]}")
@@ -64,7 +66,8 @@ def summary_stats():
     TODO: implement using load_data().
     """
     df = load_data()
-    return {"mean_G3": float(df["G3"].mean()), "median_absences": float(df["absences"].median())}
+    return {"mean_G3": float(df["G3"].mean()), 
+    "median_absences": float(df["absences"].median())}
 
 
 def compute_correlations():
@@ -90,12 +93,14 @@ def preprocess_data(df):
 
     NOTE: Tests assert target is exactly (G3 < 10) and will fail if you change it.
     """
+    # target computed from raw G3 prior to any transformation
     y = (df["G3"] < 10).astype(int)
     # The mini CSV ships a precomputed at_risk; drop it so the target never leaks into features.
     X = df.drop(columns=["G1", "G2", "G3", "at_risk"], errors="ignore")
 
     num_cols = X.select_dtypes(include=np.number).columns
     cat_cols = X.columns.difference(num_cols)
+    # Median rather than mean to prevent skew
     X[num_cols] = X[num_cols].fillna(X[num_cols].median())
     for c in cat_cols:
         X[c] = X[c].fillna(X[c].mode().iloc[0])
@@ -126,11 +131,12 @@ def train_gb_pipeline(X_train=None, y_train=None):
         from sklearn.ensemble import GradientBoostingClassifier
     except Exception:
         raise NotImplementedError("sklearn not available in the environment; install dependencies.")
-
-    # Input is already scaled by preprocess_data, so the preprocessor just passes columns through.
-    preprocessor = ColumnTransformer([("num", "passthrough", list(X_train.columns))])
+    
+    colTransformerList = [("num", "passthrough", list(X_train.columns))]
+    preprocessor = ColumnTransformer(colTransformerList)
     model = Pipeline([
         ("preprocessor", preprocessor),
+        # random_state fixed so results are reproducible
         ("classifier", GradientBoostingClassifier(random_state=42)),
     ])
     return model.fit(X_train, y_train)
