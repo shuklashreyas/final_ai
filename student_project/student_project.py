@@ -37,7 +37,7 @@ def load_data(path=None):
     Currently this function is left as a TODO for you to implement.
     """
     if path is None:
-        # Resolve from the repo root so this works no matter where pytest is run from.
+        # Find data from the project folder, even when run from somewhere else.
         root = Path(__file__).resolve().parents[1]
         candidates = [
             root / "student-mat-mini.csv",
@@ -45,12 +45,12 @@ def load_data(path=None):
             root / "datasets" / "student-mat.csv",
             root / "student-mat.csv",
         ]
-        # First existing file wins, in the documented fallback order.
+        # Use the first file found in this order.
         path = next((p for p in candidates if p.exists()), None)
         if path is None:
             raise FileNotFoundError(f"No dataset found; looked in: {[str(p) for p in candidates]}")
     path = Path(path)
-    # The full UCI file is ';'-separated; the mini file is ','-separated.
+    # The mini file uses commas; the full file uses semicolons.
     sep = "," if "mini" in path.name else ";"
     return pd.read_csv(path, sep=sep)
 
@@ -93,19 +93,20 @@ def preprocess_data(df):
 
     NOTE: Tests assert target is exactly (G3 < 10) and will fail if you change it.
     """
-    # target computed from raw G3 prior to any transformation
+    # Mark students with a final grade below 10 as at risk.
     y = (df["G3"] < 10).astype(int)
-    # The mini CSV ships a precomputed at_risk; drop it so the target never leaks into features.
+    # Remove grades and the old target so the model cannot see the answer.
     X = df.drop(columns=["G1", "G2", "G3", "at_risk"], errors="ignore")
 
     num_cols = X.select_dtypes(include=np.number).columns
     cat_cols = X.columns.difference(num_cols)
-    # Median rather than mean to prevent skew
+    # The median is less affected by unusually large or small values.
     X[num_cols] = X[num_cols].fillna(X[num_cols].median())
     for c in cat_cols:
         X[c] = X[c].fillna(X[c].mode().iloc[0])
 
     X = pd.get_dummies(X, columns=list(cat_cols), dtype=int)
+    # Use 1 for constant columns to avoid dividing by zero.
     span = (X.max() - X.min()).replace(0, 1)
     X = (X - X.min()) / span
     X["at_risk"] = y
@@ -136,7 +137,7 @@ def train_gb_pipeline(X_train=None, y_train=None):
     preprocessor = ColumnTransformer(colTransformerList)
     model = Pipeline([
         ("preprocessor", preprocessor),
-        # random_state fixed so results are reproducible
+        # Use the same seed to get repeatable results.
         ("classifier", GradientBoostingClassifier(random_state=42)),
     ])
     return model.fit(X_train, y_train)
@@ -155,7 +156,7 @@ class DecisionTree:
         self.tree = None
 
     def fit(self, X, y):
-        """Build a binary classification tree using weighted Gini impurity."""
+        """Student: implement recursive split building and store in self.tree"""
         X, y = np.asarray(X, dtype=float), np.asarray(y)
         if X.ndim != 2 or 0 in X.shape or not np.isfinite(X).all():
             raise ValueError("X must be a nonempty, finite numeric matrix")
@@ -167,6 +168,7 @@ class DecisionTree:
             raise ValueError("max_depth must be a nonnegative integer or None")
 
         def build(rows, labels, depth):
+            # Use the most common label if we stop splitting here.
             prediction = int(np.bincount(labels.astype(int), minlength=2).argmax())
             if np.all(labels == labels[0]) or (
                 self.max_depth is not None and depth >= self.max_depth
@@ -176,12 +178,14 @@ class DecisionTree:
             best_score, best_split = float("inf"), None
             for feature in range(rows.shape[1]):
                 values = np.unique(rows[:, feature])
+                # Try cuts halfway between different feature values.
                 for threshold in values[:-1] / 2 + values[1:] / 2:
                     left = rows[:, feature] <= threshold
                     n_left = int(left.sum())
                     if n_left == 0 or n_left == len(labels):
                         continue
                     p_left, p_right = labels[left].mean(), labels[~left].mean()
+                    # Lower scores mean the labels in each group are more alike.
                     score = (
                         n_left * 2 * p_left * (1 - p_left)
                         + (len(labels) - n_left) * 2 * p_right * (1 - p_right)
@@ -192,7 +196,7 @@ class DecisionTree:
 
             if best_split is None:
                 return prediction
-            # Allow a zero-gain split so interactions such as XOR can be learned.
+            # A split may help only after another split below it.
             feature, threshold, left = best_split
             return {
                 "feature": feature,
@@ -206,7 +210,7 @@ class DecisionTree:
         return self
 
     def predict(self, X):
-        """Traverse the fitted tree and return one binary label per row."""
+        """Student: implement prediction traversal using self.tree"""
         if self.tree is None:
             raise ValueError("DecisionTree must be fitted before prediction")
         X = np.asarray(X, dtype=float)
@@ -217,6 +221,7 @@ class DecisionTree:
         predictions = []
         for row in X:
             node = self.tree
+            # Follow each split until we reach a final label.
             while isinstance(node, dict):
                 branch = "left" if row[node["feature"]] <= node["threshold"] else "right"
                 node = node[branch]
@@ -239,7 +244,7 @@ class RandomForest:
         self.trees = []
 
     def fit(self, X, y):
-        """Train each tree on an independent sample of rows with replacement."""
+        """Student: implement bagging + DecisionTree training"""
         X, y = np.asarray(X, dtype=float), np.asarray(y)
         if X.ndim != 2 or 0 in X.shape or not np.isfinite(X).all():
             raise ValueError("X must be a nonempty, finite numeric matrix")
@@ -254,6 +259,7 @@ class RandomForest:
         rng = np.random.default_rng(self.random_state)
         trees = []
         for _ in range(self.n_estimators):
+            # Allow repeated rows so each tree gets its own random sample.
             indices = rng.choice(len(X), size=sample_size, replace=True)
             tree = DecisionTree(max_depth=self.max_depth)
             tree.fit(X[indices], y[indices])
@@ -262,8 +268,9 @@ class RandomForest:
         return self
 
     def predict(self, X):
-        """Return the majority vote per row, choosing class 0 on ties."""
+        """Student: implement majority-vote across self.trees"""
         if not self.trees:
             raise ValueError("RandomForest must be fitted before prediction")
         votes = np.asarray([tree.predict(X) for tree in self.trees])
+        # Predict 1 only if more than half the trees vote for it; ties give 0.
         return (votes.sum(axis=0) > len(self.trees) / 2).astype(int)
