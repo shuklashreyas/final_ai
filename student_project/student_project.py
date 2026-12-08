@@ -122,17 +122,18 @@ def train_gb_pipeline(X_train=None, y_train=None):
     """
     try:
         from sklearn.pipeline import Pipeline
+        from sklearn.compose import ColumnTransformer
         from sklearn.ensemble import GradientBoostingClassifier
     except Exception:
         raise NotImplementedError("sklearn not available in the environment; install dependencies.")
 
-    # Intentionally bare-bones pipeline (not fitted) so students must build preprocessor + fit
-    model = Pipeline([("classifier", GradientBoostingClassifier())])
-    # The correct implementation should construct and include a named "preprocessor"
-    # and call model.fit(X_train, y_train) before returning.
-    raise NotImplementedError(
-        "train_gb_pipeline() not implemented. Build a pipeline with a 'preprocessor' step and fit it."
-    )
+    # Input is already scaled by preprocess_data, so the preprocessor just passes columns through.
+    preprocessor = ColumnTransformer([("num", "passthrough", list(X_train.columns))])
+    model = Pipeline([
+        ("preprocessor", preprocessor),
+        ("classifier", GradientBoostingClassifier(random_state=42)),
+    ])
+    return model.fit(X_train, y_train)
 
 
 # -------------------------
