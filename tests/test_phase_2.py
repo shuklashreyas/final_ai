@@ -1,5 +1,6 @@
 import numpy as np
 import pandas as pd
+from functools import partial
 
 import baselines
 from student_project import load_data, preprocess_train_val
@@ -70,3 +71,40 @@ def test_tuning_never_sees_validation_fold(monkeypatch):
     baselines.evaluate(train_df, scrambled)
 
     assert chosen == picks
+
+
+def test_feature_selection_keeps_signal_and_drops_unused_features():
+    y = pd.Series([0, 1] * 30)
+    X = pd.DataFrame({"signal": y, "noise": np.random.default_rng(42).random(60), "constant": 1})
+    assert baselines.select_features(X, y) == ["signal"]
+    probs = baselines.selected_gb_probabilities(X, y, X.iloc[:4])
+    np.testing.assert_array_equal(probs >= 0.5, y.iloc[:4])
+
+
+def test_selection_and_preprocessing_are_refit_inside_inner_folds(monkeypatch):
+    train_df, val_df = baselines.holdout_split(load_data(file))
+    preprocessing_calls, selection_rows = [], []
+    original_preprocess = baselines.preprocess_train_val
+    original_select = baselines.select_features
+
+    def record_preprocess(train, held):
+        assert set(train.index).isdisjoint(held.index)
+        assert set(train.index).isdisjoint(val_df.index)
+        assert set(held.index).isdisjoint(val_df.index)
+        preprocessing_calls.append((set(train.index), set(held.index)))
+        return original_preprocess(train, held)
+
+    def record_select(X, y):
+        selection_rows.append(set(X.index))
+        return original_select(X, y)
+
+    monkeypatch.setattr(baselines, "preprocess_train_val", record_preprocess)
+    monkeypatch.setattr(baselines, "select_features", record_select)
+    probs = baselines.out_of_fold_probs(
+        partial(baselines.raw_fold_probabilities, baselines.selected_gb_probabilities),
+        train_df, (train_df["G3"] < 10).astype(int),
+    )
+    assert len(selection_rows) == baselines.INNER_FOLDS
+    assert selection_rows == [fit_rows for fit_rows, _ in preprocessing_calls]
+    assert set.union(*(held_rows for _, held_rows in preprocessing_calls)) == set(train_df.index)
+    assert len(probs) == len(train_df) and np.isfinite(probs).all()

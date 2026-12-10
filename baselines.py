@@ -67,6 +67,24 @@ def gb_probabilities(X_fit, y_fit, X_new):
     return train_gb_pipeline(X_fit, y_fit).predict_proba(X_new)[:, 1]
 
 
+def raw_fold_probabilities(fit_predict, train_df, y_train, val_df):
+    # Refit preprocessing inside each inner fold too.
+    train, val = preprocess_train_val(train_df, val_df)
+    return fit_predict(train.drop(columns="at_risk"), y_train, val.drop(columns="at_risk"))
+
+
+def select_features(X, y):
+    # Keep features whose training importance is at least the average.
+    model = train_gb_pipeline(X, y)
+    importance = model.named_steps["classifier"].feature_importances_
+    return X.columns[importance >= importance.mean()].tolist()
+
+
+def selected_gb_probabilities(X_fit, y_fit, X_new):
+    columns = select_features(X_fit, y_fit)
+    return gb_probabilities(X_fit[columns], y_fit, X_new[columns])
+
+
 def mlp_probabilities(X_fit, y_fit, X_new, alpha):
     # We can average over seeds to smooth out the randomness of the initial weights
     probs = []
@@ -126,6 +144,19 @@ def evaluate(train_df, val_df):
     mlp_probs = mlp_probabilities(X_train, y_train, X_val, alpha)
     results["MLP"] = score(y_val, (mlp_probs >= 0.5).astype(int), mlp_probs)
     results["MLP (tuned)"] = score(y_val, (mlp_probs >= mlp_threshold).astype(int), mlp_probs)
+
+    columns = select_features(X_train, y_train)
+    selected_probs = gb_probabilities(X_train[columns], y_train, X_val[columns])
+    selected_oof = out_of_fold_probs(
+        partial(raw_fold_probabilities, selected_gb_probabilities), train_df, y_train
+    )
+    selected_threshold = best_threshold(y_train, selected_oof)
+    results["GB selected features"] = score(y_val, (selected_probs >= 0.5).astype(int), selected_probs)
+    results["GB selected (tuned)"] = score(
+        y_val, (selected_probs >= selected_threshold).astype(int), selected_probs
+    )
+    print(f"selected {len(columns)}/{X_train.shape[1]} features: {', '.join(columns)}")
+    print(f"selected GB cutoff {selected_threshold:.3f}")
 
     print(f"tuned on train: GB cutoff {gb_threshold:.3f} \n MLP alpha {alpha:g}, cutoff {mlp_threshold:.3f}")
     return results
