@@ -108,3 +108,54 @@ def test_selection_and_preprocessing_are_refit_inside_inner_folds(monkeypatch):
     assert selection_rows == [fit_rows for fit_rows, _ in preprocessing_calls]
     assert set.union(*(held_rows for _, held_rows in preprocessing_calls)) == set(train_df.index)
     assert len(probs) == len(train_df) and np.isfinite(probs).all()
+
+
+def test_stacking_uses_all_three_models_without_training_on_held_rows(monkeypatch):
+    train, val = baselines.holdout_split(load_data(file))
+    calls = {name: [] for name in ["rf_probabilities", "gb_probabilities", "logistic_probabilities"]}
+
+    def probabilities(name, offset):
+        def predict(X_fit, y_fit, X_new):
+            assert set(X_fit.index).isdisjoint(X_new.index)
+            assert set(X_fit.index).isdisjoint(val.index)
+            calls[name].append(set(X_new.index))
+            return X_new.index.to_numpy() % 7 / 10 + offset
+        return predict
+
+    for name, offset in zip(calls, [0, 0.1, 0.2]):
+        monkeypatch.setattr(baselines, name, probabilities(name, offset))
+
+    class Combiner:
+        def __init__(self, **kwargs):
+            pass
+
+        def fit(self, scores, y):
+            expected = np.column_stack([train.index.to_numpy() % 7 / 10 + k for k in [0, 0.1, 0.2]])
+            np.testing.assert_allclose(scores, expected)
+            np.testing.assert_array_equal(y, (train["G3"] < 10).astype(int))
+
+        def predict_proba(self, scores):
+            expected = np.column_stack([val.index.to_numpy() % 7 / 10 + k for k in [0, 0.1, 0.2]])
+            np.testing.assert_allclose(scores, expected)
+            return np.tile([0.25, 0.75], (len(scores), 1))
+
+    monkeypatch.setattr(baselines, "LogisticRegression", Combiner)
+    probs = baselines.stacking_probabilities(train, (train["G3"] < 10).astype(int), val)
+    np.testing.assert_array_equal(probs, np.full(len(val), 0.75))
+    for held_sets in calls.values():
+        assert len(held_sets) == baselines.INNER_FOLDS + 1
+        assert set.union(*held_sets[:-1]) == set(train.index)
+        assert sum(map(len, held_sets[:-1])) == len(train)
+        assert held_sets[-1] == set(val.index)
+
+
+def test_stacking_predictions_do_not_use_validation_labels():
+    train, val = baselines.holdout_split(load_data(file).iloc[:100])
+    y = (train["G3"] < 10).astype(int)
+    first = baselines.stacking_probabilities(train, y, val)
+    changed = val.copy()
+    changed["G3"] = 0
+    second = baselines.stacking_probabilities(train, y, changed)
+    np.testing.assert_allclose(first, second)
+    assert first.shape == (len(val),)
+    assert np.isfinite(first).all() and ((first >= 0) & (first <= 1)).all()

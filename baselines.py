@@ -9,6 +9,7 @@ from functools import partial
 
 import numpy as np
 from sklearn.dummy import DummyClassifier
+from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import f1_score, roc_auc_score
 from sklearn.model_selection import StratifiedKFold, train_test_split
 from sklearn.neural_network import MLPClassifier
@@ -85,6 +86,33 @@ def selected_gb_probabilities(X_fit, y_fit, X_new):
     return gb_probabilities(X_fit[columns], y_fit, X_new[columns])
 
 
+def rf_probabilities(X_fit, y_fit, X_new):
+    model = RandomForest(random_state=SEED).fit(X_fit, y_fit)
+    return np.mean([tree.predict(X_new) for tree in model.trees], axis=0)
+
+
+def logistic_probabilities(X_fit, y_fit, X_new):
+    model = LogisticRegression(class_weight="balanced", max_iter=1000, random_state=SEED)
+    return model.fit(X_fit, y_fit).predict_proba(X_new)[:, 1]
+
+
+def stacking_probabilities(train_df, y_train, val_df):
+    base_models = [rf_probabilities, gb_probabilities, logistic_probabilities]
+    # Each training score comes from a model that did not see that student's row.
+    train_scores = np.column_stack([
+        out_of_fold_probs(partial(raw_fold_probabilities, model), train_df, y_train)
+        for model in base_models
+    ])
+    val_scores = np.column_stack([
+        raw_fold_probabilities(model, train_df, y_train, val_df)
+        for model in base_models
+    ])
+    # Balance the classes so the smaller at-risk group counts equally during fitting.
+    combiner = LogisticRegression(class_weight="balanced", max_iter=1000, random_state=SEED)
+    combiner.fit(train_scores, y_train)
+    return combiner.predict_proba(val_scores)[:, 1]
+
+
 def mlp_probabilities(X_fit, y_fit, X_new, alpha):
     # We can average over seeds to smooth out the randomness of the initial weights
     probs = []
@@ -157,6 +185,11 @@ def evaluate(train_df, val_df):
     )
     print(f"selected {len(columns)}/{X_train.shape[1]} features: {', '.join(columns)}")
     print(f"selected GB cutoff {selected_threshold:.3f}")
+
+    logistic_probs = logistic_probabilities(X_train, y_train, X_val)
+    results["LogisticRegression"] = score(y_val, (logistic_probs >= 0.5).astype(int), logistic_probs)
+    stack_probs = stacking_probabilities(train_df, y_train, val_df)
+    results["Stacking RF + GB + LR"] = score(y_val, (stack_probs >= 0.5).astype(int), stack_probs)
 
     print(f"tuned on train: GB cutoff {gb_threshold:.3f} \n MLP alpha {alpha:g}, cutoff {mlp_threshold:.3f}")
     return results
