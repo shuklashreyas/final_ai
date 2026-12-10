@@ -1,5 +1,6 @@
 import numpy as np
 import pandas as pd
+import pytest
 from functools import partial
 
 import baselines
@@ -159,3 +160,76 @@ def test_stacking_predictions_do_not_use_validation_labels():
     np.testing.assert_allclose(first, second)
     assert first.shape == (len(val),)
     assert np.isfinite(first).all() and ((first >= 0) & (first <= 1)).all()
+
+
+def test_online_updates_use_each_training_row_once_and_freeze_preprocessing(monkeypatch):
+    train, val = baselines.holdout_split(load_data(file))
+    initial_indices = np.array_split(
+        np.random.default_rng(baselines.SEED).permutation(len(train)), baselines.ONLINE_BATCHES
+    )[0]
+    initial_rows = set(train.iloc[initial_indices].index)
+    preprocess = baselines.preprocess_train_val
+    partial_fit = baselines.SGDClassifier.partial_fit
+    batches, models, preprocessing_rows = [], [], []
+
+    def record_preprocess(base, new):
+        preprocessing_rows.append(set(base.index))
+        assert set(base.index) == initial_rows
+        return preprocess(base, new)
+
+    def record_update(model, X, y, **kwargs):
+        assert set(X.index).isdisjoint(val.index)
+        np.testing.assert_array_equal(y, (train.loc[X.index, "G3"] < 10).astype(int))
+        models.append(model)
+        batches.append(set(X.index))
+        return partial_fit(model, X, y, **kwargs)
+
+    monkeypatch.setattr(baselines, "preprocess_train_val", record_preprocess)
+    monkeypatch.setattr(baselines.SGDClassifier, "partial_fit", record_update)
+    history = baselines.online_probabilities(train, val)
+    assert len(history) == len(batches) == baselines.ONLINE_BATCHES
+    assert len({id(model) for model in models}) == 1
+    assert len(preprocessing_rows) == 2
+    assert batches[0] == initial_rows
+    assert set.union(*batches) == set(train.index)
+    assert sum(map(len, batches)) == len(train)
+    assert [seen for seen, _ in history] == np.cumsum([len(batch) for batch in batches]).tolist()
+    for _, probs in history:
+        assert probs.shape == (len(val),)
+        assert np.isfinite(probs).all() and ((probs >= 0) & (probs <= 1)).all()
+
+
+def test_online_initial_predictions_ignore_future_rows_and_validation_labels():
+    train, val = baselines.holdout_split(load_data(file))
+    history = baselines.online_probabilities(train, val)
+    repeat = baselines.online_probabilities(train, val)
+    for first, second in zip(history, repeat):
+        np.testing.assert_array_equal(first[1], second[1])
+
+    batches = np.array_split(
+        np.random.default_rng(baselines.SEED).permutation(len(train)), baselines.ONLINE_BATCHES
+    )
+    changed_train, changed_val = train.copy(), val.copy()
+    future_rows = train.iloc[np.concatenate(batches[1:])].index
+    changed_train.loc[future_rows, "G3"] = 0
+    changed_train.loc[future_rows, "absences"] = 10000
+    changed_train.loc[future_rows, "Mjob"] = "future-job"
+    changed_val["G3"] = 0
+    changed = baselines.online_probabilities(changed_train, changed_val)
+    np.testing.assert_array_equal(history[0][1], changed[0][1])
+    labels_only = baselines.online_probabilities(train, changed_val)
+    for first, second in zip(history, labels_only):
+        np.testing.assert_array_equal(first[1], second[1])
+
+
+def test_online_learning_rejects_empty_batches():
+    df = load_data(file)
+    with pytest.raises(ValueError, match="five training rows"):
+        baselines.online_probabilities(df.iloc[:4], df.iloc[4:])
+
+
+def test_online_learning_handles_one_class_in_initial_batch():
+    train = pd.DataFrame({"age": np.arange(10) + 15, "G3": [15] * 10})
+    history = baselines.online_probabilities(train, train.iloc[:2])
+    assert len(history) == baselines.ONLINE_BATCHES
+    assert all(np.isfinite(probs).all() for _, probs in history)

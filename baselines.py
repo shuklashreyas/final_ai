@@ -9,7 +9,7 @@ from functools import partial
 
 import numpy as np
 from sklearn.dummy import DummyClassifier
-from sklearn.linear_model import LogisticRegression
+from sklearn.linear_model import LogisticRegression, SGDClassifier
 from sklearn.metrics import f1_score, roc_auc_score
 from sklearn.model_selection import StratifiedKFold, train_test_split
 from sklearn.neural_network import MLPClassifier
@@ -23,6 +23,7 @@ SEED = 42
 INNER_FOLDS = 5
 MLP_ALPHAS = [1e-3, 1e-2, 1e-1, 1]
 MLP_SEEDS = range(5)
+ONLINE_BATCHES = 5
 
 
 def holdout_split(df):
@@ -113,6 +114,35 @@ def stacking_probabilities(train_df, y_train, val_df):
     return combiner.predict_proba(val_scores)[:, 1]
 
 
+def online_probabilities(train_df, val_df):
+    """Return (rows seen, validation probabilities) after each training batch."""
+    if len(train_df) < ONLINE_BATCHES:
+        raise ValueError("Online learning needs at least five training rows")
+    # shortcut: batches simulate arrival order; use timestamps for a real stream.
+    order = np.random.default_rng(SEED).permutation(len(train_df))
+    batches = np.array_split(order, ONLINE_BATCHES)
+    initial = train_df.iloc[batches[0]]
+    # Freeze the feature columns and scaling before future batches arrive.
+    base, stream = preprocess_train_val(initial, train_df)
+    _, val = preprocess_train_val(initial, val_df)
+    X_val = val.drop(columns="at_risk")
+    # Give both classes equal weight using only the initial batch's counts.
+    counts = np.bincount(base["at_risk"], minlength=2)
+    weights = {label: len(base) / (2 * max(counts[label], 1)) for label in [0, 1]}
+    model = SGDClassifier(
+        loss="log_loss", learning_rate="constant", eta0=0.05,
+        class_weight=weights, average=True, random_state=SEED,
+    )
+    history, seen = [], 0
+    for indices in batches:
+        batch = stream.iloc[indices]
+        # Keep the same model and update it using only the newly arrived rows.
+        model.partial_fit(batch.drop(columns="at_risk"), batch["at_risk"], classes=[0, 1])
+        seen += len(batch)
+        history.append((seen, model.predict_proba(X_val)[:, 1]))
+    return history
+
+
 def mlp_probabilities(X_fit, y_fit, X_new, alpha):
     # We can average over seeds to smooth out the randomness of the initial weights
     probs = []
@@ -190,6 +220,12 @@ def evaluate(train_df, val_df):
     results["LogisticRegression"] = score(y_val, (logistic_probs >= 0.5).astype(int), logistic_probs)
     stack_probs = stacking_probabilities(train_df, y_train, val_df)
     results["Stacking RF + GB + LR"] = score(y_val, (stack_probs >= 0.5).astype(int), stack_probs)
+
+    # The first row is the initial-only baseline; later rows show the updates.
+    for step, (seen, probs) in enumerate(online_probabilities(train_df, val_df), start=1):
+        name = f"Online SGD ({step}/{ONLINE_BATCHES})"
+        results[name] = score(y_val, (probs >= 0.5).astype(int), probs)
+        print(f"{name}: {seen} training rows, F1 {results[name][0]:.3f}, AUC {results[name][1]:.3f}")
 
     print(f"tuned on train: GB cutoff {gb_threshold:.3f} \n MLP alpha {alpha:g}, cutoff {mlp_threshold:.3f}")
     return results
