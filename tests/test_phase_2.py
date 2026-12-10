@@ -1,6 +1,7 @@
 import numpy as np
 import pandas as pd
 
+import baselines
 from student_project import load_data, preprocess_train_val
 
 file = "datasets/student-mat.csv"
@@ -40,3 +41,32 @@ def test_preprocess_stats_come_from_train_rows_only():
     assert not {"G1", "G2", "G3"} & set(val_out.columns)
     expected_target = (val["G3"] < 10).astype(int)
     assert val_out["at_risk"].tolist() == expected_target.tolist()
+
+
+def test_tuning_never_sees_validation_fold(monkeypatch):
+    train_df, val_df = baselines.holdout_split(load_data(file))
+    chosen = []
+
+    def record(tune):
+        def wrapper(*args):
+            result = tune(*args)
+            chosen.append(result)
+            return result
+        return wrapper
+
+    # Every cutoff and (alpha, cutoff) pick that evaluate makes gets recorded
+    monkeypatch.setattr(baselines, "best_threshold", record(baselines.best_threshold))
+    monkeypatch.setattr(baselines, "tune_mlp", record(baselines.tune_mlp))
+
+    baselines.evaluate(train_df, val_df)
+    picks = list(chosen)
+    chosen.clear()
+
+    # Flip who is at risk in validation and scramble a feature 
+    #any peeking would change the picks
+    scrambled = val_df.copy()
+    scrambled["G3"] = 20 - scrambled["G3"]
+    scrambled["absences"] = scrambled["absences"].values[::-1]
+    baselines.evaluate(train_df, scrambled)
+
+    assert chosen == picks
