@@ -70,25 +70,27 @@ def gb_probabilities(X_fit, y_fit, X_new):
 
 
 def raw_fold_probabilities(fit_predict, train_df, y_train, val_df):
-    # Refit preprocessing inside each inner fold too.
+    # Learn how to fill and scale data without using the rows being predicted.
     train, val = preprocess_train_val(train_df, val_df)
     return fit_predict(train.drop(columns="at_risk"), y_train, val.drop(columns="at_risk"))
 
 
 def select_features(X, y):
-    # Keep features whose training importance is at least the average.
+    # Drop columns with below-average importance to the training model.
     model = train_gb_pipeline(X, y)
     importance = model.named_steps["classifier"].feature_importances_
     return X.columns[importance >= importance.mean()].tolist()
 
 
 def selected_gb_probabilities(X_fit, y_fit, X_new):
+    # Use the same selected columns for training and prediction.
     columns = select_features(X_fit, y_fit)
     return gb_probabilities(X_fit[columns], y_fit, X_new[columns])
 
 
 def rf_probabilities(X_fit, y_fit, X_new):
     model = RandomForest(random_state=SEED).fit(X_fit, y_fit)
+    # Use the share of trees voting at risk as the probability score.
     return np.mean([tree.predict(X_new) for tree in model.trees], axis=0)
 
 
@@ -99,16 +101,17 @@ def logistic_probabilities(X_fit, y_fit, X_new):
 
 def stacking_probabilities(train_df, y_train, val_df):
     base_models = [rf_probabilities, gb_probabilities, logistic_probabilities]
-    # Each training score comes from a model that did not see that student's row.
+    # Train the combiner on predictions from models that did not see those rows.
     train_scores = np.column_stack([
         out_of_fold_probs(partial(raw_fold_probabilities, model), train_df, y_train)
         for model in base_models
     ])
+    # Now use all training rows to fit the models that predict validation scores.
     val_scores = np.column_stack([
         raw_fold_probabilities(model, train_df, y_train, val_df)
         for model in base_models
     ])
-    # Balance the classes so the smaller at-risk group counts equally during fitting.
+    # Give the smaller at-risk group as much total weight as the other group.
     combiner = LogisticRegression(class_weight="balanced", max_iter=1000, random_state=SEED)
     combiner.fit(train_scores, y_train)
     return combiner.predict_proba(val_scores)[:, 1]
@@ -118,15 +121,15 @@ def online_probabilities(train_df, val_df):
     """Return (rows seen, validation probabilities) after each training batch."""
     if len(train_df) < ONLINE_BATCHES:
         raise ValueError("Online learning needs at least five training rows")
-    # shortcut: batches simulate arrival order; use timestamps for a real stream.
+    # shortcut: this data has no dates; use dated rows to test real arrival order.
     order = np.random.default_rng(SEED).permutation(len(train_df))
     batches = np.array_split(order, ONLINE_BATCHES)
     initial = train_df.iloc[batches[0]]
-    # Freeze the feature columns and scaling before future batches arrive.
+    # Choose columns and fill/scale values from the first batch only.
     base, stream = preprocess_train_val(initial, train_df)
     _, val = preprocess_train_val(initial, val_df)
     X_val = val.drop(columns="at_risk")
-    # Give both classes equal weight using only the initial batch's counts.
+    # Balance the groups using the first batch, without looking at future labels.
     counts = np.bincount(base["at_risk"], minlength=2)
     weights = {label: len(base) / (2 * max(counts[label], 1)) for label in [0, 1]}
     model = SGDClassifier(
@@ -136,9 +139,10 @@ def online_probabilities(train_df, val_df):
     history, seen = [], 0
     for indices in batches:
         batch = stream.iloc[indices]
-        # Keep the same model and update it using only the newly arrived rows.
+        # Update the existing model instead of starting over with each new batch.
         model.partial_fit(batch.drop(columns="at_risk"), batch["at_risk"], classes=[0, 1])
         seen += len(batch)
+        # Score the same validation rows after every update for a fair comparison.
         history.append((seen, model.predict_proba(X_val)[:, 1]))
     return history
 
@@ -203,6 +207,7 @@ def evaluate(train_df, val_df):
     results["MLP"] = score(y_val, (mlp_probs >= 0.5).astype(int), mlp_probs)
     results["MLP (tuned)"] = score(y_val, (mlp_probs >= mlp_threshold).astype(int), mlp_probs)
 
+    # Compare fewer features at both cutoffs to separate selection from tuning.
     columns = select_features(X_train, y_train)
     selected_probs = gb_probabilities(X_train[columns], y_train, X_val[columns])
     selected_oof = out_of_fold_probs(
@@ -216,12 +221,13 @@ def evaluate(train_df, val_df):
     print(f"selected {len(columns)}/{X_train.shape[1]} features: {', '.join(columns)}")
     print(f"selected GB cutoff {selected_threshold:.3f}")
 
+    # Show the third model alone to check whether combining models actually helps.
     logistic_probs = logistic_probabilities(X_train, y_train, X_val)
     results["LogisticRegression"] = score(y_val, (logistic_probs >= 0.5).astype(int), logistic_probs)
     stack_probs = stacking_probabilities(train_df, y_train, val_df)
     results["Stacking RF + GB + LR"] = score(y_val, (stack_probs >= 0.5).astype(int), stack_probs)
 
-    # The first row is the initial-only baseline; later rows show the updates.
+    # Compare the starting model with the same model after more data arrives.
     for step, (seen, probs) in enumerate(online_probabilities(train_df, val_df), start=1):
         name = f"Online SGD ({step}/{ONLINE_BATCHES})"
         results[name] = score(y_val, (probs >= 0.5).astype(int), probs)

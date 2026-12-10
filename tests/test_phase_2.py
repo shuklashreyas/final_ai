@@ -75,6 +75,7 @@ def test_tuning_never_sees_validation_fold(monkeypatch):
 
 
 def test_feature_selection_keeps_signal_and_drops_unused_features():
+    # Only the signal column matches the labels; the other columns should be dropped.
     y = pd.Series([0, 1] * 30)
     X = pd.DataFrame({"signal": y, "noise": np.random.default_rng(42).random(60), "constant": 1})
     assert baselines.select_features(X, y) == ["signal"]
@@ -88,6 +89,7 @@ def test_selection_and_preprocessing_are_refit_inside_inner_folds(monkeypatch):
     original_preprocess = baselines.preprocess_train_val
     original_select = baselines.select_features
 
+    # Record row IDs to catch validation rows being used during training.
     def record_preprocess(train, held):
         assert set(train.index).isdisjoint(held.index)
         assert set(train.index).isdisjoint(val_df.index)
@@ -115,6 +117,7 @@ def test_stacking_uses_all_three_models_without_training_on_held_rows(monkeypatc
     train, val = baselines.holdout_split(load_data(file))
     calls = {name: [] for name in ["rf_probabilities", "gb_probabilities", "logistic_probabilities"]}
 
+    # Give each row and model a known score to catch mixed-up stacking inputs.
     def probabilities(name, offset):
         def predict(X_fit, y_fit, X_new):
             assert set(X_fit.index).isdisjoint(X_new.index)
@@ -177,6 +180,7 @@ def test_online_updates_use_each_training_row_once_and_freeze_preprocessing(monk
         assert set(base.index) == initial_rows
         return preprocess(base, new)
 
+    # Catch repeated training rows or a new model being created for each batch.
     def record_update(model, X, y, **kwargs):
         assert set(X.index).isdisjoint(val.index)
         np.testing.assert_array_equal(y, (train.loc[X.index, "G3"] < 10).astype(int))
@@ -209,6 +213,7 @@ def test_online_initial_predictions_ignore_future_rows_and_validation_labels():
     batches = np.array_split(
         np.random.default_rng(baselines.SEED).permutation(len(train)), baselines.ONLINE_BATCHES
     )
+    # Changing future rows and validation labels must not change the initial model.
     changed_train, changed_val = train.copy(), val.copy()
     future_rows = train.iloc[np.concatenate(batches[1:])].index
     changed_train.loc[future_rows, "G3"] = 0
