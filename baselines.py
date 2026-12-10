@@ -17,6 +17,7 @@ DATA_PATH = "datasets/student-mat.csv"
 # Shared split settings for shreyas and I
 TEST_SIZE = 0.2
 SEED = 42
+INNER_FOLDS = 5
 
 
 def holdout_split(df):
@@ -42,6 +43,24 @@ def score(y_true, predictions, probabilities):
     f1 = f1_score(y_true, predictions)
     auc = roc_auc_score(y_true, probabilities)
     return f1, auc
+
+
+def out_of_fold_probs(fit_predict, X, y):
+    # Inner CV on the training fold only, so the validation fold never influences tuning
+    skf = StratifiedKFold(n_splits=INNER_FOLDS, shuffle=True, random_state=SEED)
+    probs = np.zeros(len(y))
+    for fit_idx, held_idx in skf.split(X, y):
+        probs[held_idx] = fit_predict(X.iloc[fit_idx], y.iloc[fit_idx], X.iloc[held_idx])
+    return probs
+
+
+def best_threshold(y, probs):
+    # Ties go to the lowest cutoff
+    return max(np.unique(probs), key=lambda t: f1_score(y, (probs >= t).astype(int)))
+
+
+def gb_probabilities(X_fit, y_fit, X_new):
+    return train_gb_pipeline(X_fit, y_fit).predict_proba(X_new)[:, 1]
 
 
 def evaluate(train_df, val_df):
@@ -73,6 +92,8 @@ def evaluate(train_df, val_df):
     gb_preds = gb.predict(X_val)
     gb_probs = gb.predict_proba(X_val)[:, 1]
     results["GradientBoosting"] = score(y_val, gb_preds, gb_probs)
+    gb_threshold = best_threshold(y_train, out_of_fold_probs(gb_probabilities, X_train, y_train))
+    results["GradientBoosting (tuned)"] = score(y_val, (gb_probs >= gb_threshold).astype(int), gb_probs)
 
     return results
 
@@ -107,13 +128,13 @@ def main():
 
     at_risk_rate = (df["G3"] < 10).mean()
     print(f"{DATA_PATH}: {len(df)} rows, {at_risk_rate:.1%} at risk, {split_name}, seed={SEED}")
-    print(f"{'model':<22}{'F1':>16}{'ROC-AUC':>16}")
+    print(f"{'model':<26}{'F1':>16}{'ROC-AUC':>16}")
 
     
     for name in fold_results[0]:
         f1s = np.array([result[name][0] for result in fold_results])
         aucs = np.array([result[name][1] for result in fold_results])
-        print(f"{name:<22}{format_scores(f1s):>16}{format_scores(aucs):>16}")
+        print(f"{name:<26}{format_scores(f1s):>16}{format_scores(aucs):>16}")
 
 
 if __name__ == "__main__":
