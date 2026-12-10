@@ -127,6 +127,7 @@ def evaluate(train_df, val_df):
     results["MLP"] = score(y_val, (mlp_probs >= 0.5).astype(int), mlp_probs)
     results["MLP (tuned)"] = score(y_val, (mlp_probs >= mlp_threshold).astype(int), mlp_probs)
 
+    print(f"tuned on train: GB cutoff {gb_threshold:.3f} \n MLP alpha {alpha:g}, cutoff {mlp_threshold:.3f}")
     return results
 
 
@@ -153,13 +154,14 @@ def main():
         test_pct = round(TEST_SIZE * 100)
         split_name = f"stratified {train_pct}%/{test_pct}% holdout"
 
+    at_risk_rate = (df["G3"] < 10).mean()
+    print(f"{DATA_PATH}: {len(df)} rows, {at_risk_rate:.1%} at risk, {split_name}, seed={SEED}")
+
     # Here preporcessing is refit inside each fold
     fold_results = []
     for train_df, val_df in folds:
         fold_results.append(evaluate(train_df, val_df))
 
-    at_risk_rate = (df["G3"] < 10).mean()
-    print(f"{DATA_PATH}: {len(df)} rows, {at_risk_rate:.1%} at risk, {split_name}, seed={SEED}")
     print(f"{'model':<26}{'F1':>16}{'ROC-AUC':>16}")
 
     
