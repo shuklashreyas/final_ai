@@ -5,11 +5,13 @@ Phase 2 baselines on the full dataset, with train-only preprocessing.
     python baselines.py --cv 5   # stratified 5-fold CV, mean +/- std
 """
 import argparse
+from functools import partial
 
 import numpy as np
 from sklearn.dummy import DummyClassifier
 from sklearn.metrics import f1_score, roc_auc_score
 from sklearn.model_selection import StratifiedKFold, train_test_split
+from sklearn.neural_network import MLPClassifier
 
 from student_project import RandomForest, load_data, preprocess_train_val, train_gb_pipeline
 
@@ -18,6 +20,8 @@ DATA_PATH = "datasets/student-mat.csv"
 TEST_SIZE = 0.2
 SEED = 42
 INNER_FOLDS = 5
+MLP_ALPHAS = [1e-3, 1e-2, 1e-1, 1]
+MLP_SEEDS = range(5)
 
 
 def holdout_split(df):
@@ -63,6 +67,27 @@ def gb_probabilities(X_fit, y_fit, X_new):
     return train_gb_pipeline(X_fit, y_fit).predict_proba(X_new)[:, 1]
 
 
+def mlp_probabilities(X_fit, y_fit, X_new, alpha):
+    # We can average over seeds to smooth out the randomness of the initial weights
+    probs = []
+    for seed in MLP_SEEDS:
+        # One small hidden layer plus early stopping used to limit overfitting
+        mlp = MLPClassifier(hidden_layer_sizes=(16,), activation="relu", alpha=alpha,
+                            # the default patience of 10 stopped training after around 20 passes
+                            early_stopping=True, n_iter_no_change=25, random_state=seed)
+        mlp.fit(X_fit, y_fit)
+        probs.append(mlp.predict_proba(X_new)[:, 1])
+    return np.mean(probs, axis=0)
+
+
+def tune_mlp(X, y):
+    """Pick alpha by inner-CV ROC-AUC, then the F1 best threshold for that alpha."""
+    oof = {alpha: out_of_fold_probs(partial(mlp_probabilities, alpha=alpha), X, y) for alpha in MLP_ALPHAS}
+    # comparing alphas without depending on any cutoff
+    alpha = max(MLP_ALPHAS, key=lambda a: roc_auc_score(y, oof[a]))
+    return alpha, best_threshold(y, oof[alpha])
+
+
 def evaluate(train_df, val_df):
     """Return {model: (f1, roc_auc)} with at_risk=1 as the positive class."""
     train, val = preprocess_train_val(train_df, val_df)
@@ -92,8 +117,15 @@ def evaluate(train_df, val_df):
     gb_preds = gb.predict(X_val)
     gb_probs = gb.predict_proba(X_val)[:, 1]
     results["GradientBoosting"] = score(y_val, gb_preds, gb_probs)
+    # Cutoff comes from training-fold prediction, then gets applied to validation
     gb_threshold = best_threshold(y_train, out_of_fold_probs(gb_probabilities, X_train, y_train))
     results["GradientBoosting (tuned)"] = score(y_val, (gb_probs >= gb_threshold).astype(int), gb_probs)
+
+    # the same network scored twice (done so the cutoff's effect is separate from the network's)
+    alpha, mlp_threshold = tune_mlp(X_train, y_train)
+    mlp_probs = mlp_probabilities(X_train, y_train, X_val, alpha)
+    results["MLP"] = score(y_val, (mlp_probs >= 0.5).astype(int), mlp_probs)
+    results["MLP (tuned)"] = score(y_val, (mlp_probs >= mlp_threshold).astype(int), mlp_probs)
 
     return results
 
