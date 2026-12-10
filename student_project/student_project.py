@@ -93,24 +93,50 @@ def preprocess_data(df):
 
     NOTE: Tests assert target is exactly (G3 < 10) and will fail if you change it.
     """
+    return preprocess_train_val(df, df)[0]
+
+
+def preprocess_train_val(train_df, val_df):
+    """
+    Like preprocess_data, but every statistic comes from train_df only and is then applied to both frames.
+    Returns (train_processed, val_processed)
+    """
     # Mark students with a final grade below 10 as at risk.
-    y = (df["G3"] < 10).astype(int)
+    y_train = (train_df["G3"] < 10).astype(int)
+    y_val = (val_df["G3"] < 10).astype(int)
+
     # Remove grades and the old target so the model cannot see the answer.
-    X = df.drop(columns=["G1", "G2", "G3", "at_risk"], errors="ignore")
+    drop_cols = ["G1", "G2", "G3", "at_risk"]
+    X_train = train_df.drop(columns=drop_cols, errors="ignore")
+    X_val = val_df.drop(columns=drop_cols, errors="ignore")
 
-    num_cols = X.select_dtypes(include=np.number).columns
-    cat_cols = X.columns.difference(num_cols)
+    num_cols = X_train.select_dtypes(include=np.number).columns
+    cat_cols = list(X_train.columns.difference(num_cols))
+
+    # Fill in values come from training rows only so validation rows stay unseen
     # The median is less affected by unusually large or small values.
-    X[num_cols] = X[num_cols].fillna(X[num_cols].median())
+    fill_values = X_train[num_cols].median().to_dict()
     for c in cat_cols:
-        X[c] = X[c].fillna(X[c].mode().iloc[0])
+        fill_values[c] = X_train[c].mode().iloc[0]
+    X_train = X_train.fillna(fill_values)
+    X_val = X_val.fillna(fill_values)
 
-    X = pd.get_dummies(X, columns=list(cat_cols), dtype=int)
+    X_train = pd.get_dummies(X_train, columns=cat_cols, dtype=int)
+    X_val = pd.get_dummies(X_val, columns=cat_cols, dtype=int)
+    # The categories never seen in training get fully 0 dummy columns
+    X_val = X_val.reindex(columns=X_train.columns, fill_value=0)
+
+    # Scale both sets with the training min/max
+    train_min = X_train.min()
+    train_max = X_train.max()
     # Use 1 for constant columns to avoid dividing by zero.
-    span = (X.max() - X.min()).replace(0, 1)
-    X = (X - X.min()) / span
-    X["at_risk"] = y
-    return X
+    span = (train_max - train_min).replace(0, 1)
+    X_train = (X_train - train_min) / span
+    X_val = (X_val - train_min) / span
+
+    X_train["at_risk"] = y_train
+    X_val["at_risk"] = y_val
+    return X_train, X_val
 
 
 # -------------------------

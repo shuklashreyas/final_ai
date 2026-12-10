@@ -4,6 +4,7 @@ from .student_project import (
     summary_stats,
     compute_correlations,
     preprocess_data,
+    preprocess_train_val,
     train_gb_pipeline,
     DecisionTree,
     RandomForest,

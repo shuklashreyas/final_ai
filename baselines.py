@@ -1,0 +1,120 @@
+"""
+Phase 2 baselines on the full dataset, with train-only preprocessing.
+
+    python baselines.py          # stratified 80/20 holdout
+    python baselines.py --cv 5   # stratified 5-fold CV, mean +/- std
+"""
+import argparse
+
+import numpy as np
+from sklearn.dummy import DummyClassifier
+from sklearn.metrics import f1_score, roc_auc_score
+from sklearn.model_selection import StratifiedKFold, train_test_split
+
+from student_project import RandomForest, load_data, preprocess_train_val, train_gb_pipeline
+
+DATA_PATH = "datasets/student-mat.csv"
+# Shared split settings for shreyas and I
+TEST_SIZE = 0.2
+SEED = 42
+
+
+def holdout_split(df):
+    # Stratify so both parts keep the same share of at-risk students
+    at_risk = df["G3"] < 10
+    train_df, val_df = train_test_split(
+        df, test_size=TEST_SIZE, stratify=at_risk, random_state=SEED
+    )
+    return train_df, val_df
+
+
+def cv_splits(df, k):
+    # Every student lands in exactly one validation fold
+    at_risk = df["G3"] < 10
+    skf = StratifiedKFold(n_splits=k, shuffle=True, random_state=SEED)
+    folds = []
+    for train_idx, val_idx in skf.split(df, at_risk):
+        folds.append((df.iloc[train_idx], df.iloc[val_idx]))
+    return folds
+
+
+def score(y_true, predictions, probabilities):
+    f1 = f1_score(y_true, predictions)
+    auc = roc_auc_score(y_true, probabilities)
+    return f1, auc
+
+
+def evaluate(train_df, val_df):
+    """Return {model: (f1, roc_auc)} with at_risk=1 as the positive class."""
+    train, val = preprocess_train_val(train_df, val_df)
+    X_train = train.drop(columns="at_risk")
+    y_train = train["at_risk"]
+    X_val = val.drop(columns="at_risk")
+    y_val = val["at_risk"]
+
+    results = {}
+
+    # Random guessing at the training at-risk rate, which is the baseline/floor any actual model must beat
+    dummy = DummyClassifier(strategy="stratified", random_state=SEED)
+    dummy.fit(X_train, y_train)
+    dummy_preds = dummy.predict(X_val)
+    dummy_probs = dummy.predict_proba(X_val)[:, 1]
+    results["dummy (stratified)"] = score(y_val, dummy_preds, dummy_probs)
+
+    rf = RandomForest(random_state=SEED)
+    rf.fit(X_train.values, y_train.values)
+    rf_preds = rf.predict(X_val.values)
+    # Scratch RF has no predict_proba. the share of trees voting 1 serves as the score
+    tree_votes = [tree.predict(X_val.values) for tree in rf.trees]
+    rf_probs = np.mean(tree_votes, axis=0)
+    results["scratch RandomForest"] = score(y_val, rf_preds, rf_probs)
+
+    gb = train_gb_pipeline(X_train, y_train)
+    gb_preds = gb.predict(X_val)
+    gb_probs = gb.predict_proba(X_val)[:, 1]
+    results["GradientBoosting"] = score(y_val, gb_preds, gb_probs)
+
+    return results
+
+
+def format_scores(values):
+    # nothing to average here
+    if len(values) == 1:
+        return f"{values[0]:.3f}"
+    return f"{values.mean():.3f} ± {values.std():.3f}"
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--cv", type=int, default=0, help="number of stratified folds (0 = holdout)")
+    args = parser.parse_args()
+
+    df = load_data(DATA_PATH)
+    
+    if args.cv:
+        folds = cv_splits(df, args.cv)
+        split_name = f"stratified {args.cv}-fold CV"
+    else:
+        folds = [holdout_split(df)]
+        train_pct = round((1 - TEST_SIZE) * 100)
+        test_pct = round(TEST_SIZE * 100)
+        split_name = f"stratified {train_pct}%/{test_pct}% holdout"
+
+    # Here preporcessing is refit inside each fold
+    fold_results = []
+    for train_df, val_df in folds:
+        fold_results.append(evaluate(train_df, val_df))
+
+    at_risk_rate = (df["G3"] < 10).mean()
+    print(f"{DATA_PATH}: {len(df)} rows, {at_risk_rate:.1%} at risk, {split_name}, seed={SEED}")
+    print(f"{'model':<22}{'F1':>16}{'ROC-AUC':>16}")
+
+    
+    for name in fold_results[0]:
+        f1s = np.array([result[name][0] for result in fold_results])
+        aucs = np.array([result[name][1] for result in fold_results])
+        print(f"{name:<22}{format_scores(f1s):>16}{format_scores(aucs):>16}")
+
+
+if __name__ == "__main__":
+    main()
