@@ -173,13 +173,15 @@ def train_gb_pipeline(X_train=None, y_train=None):
 # Section C: Random Forest (From Scratch) skeleton
 # -------------------------
 class DecisionTree:
-    def __init__(self, max_depth=None):
+    def __init__(self, max_depth=None, maxFeatures=None, randomSeedState =None):
         """
         Simple DecisionTree skeleton. Students may implement any reasonable tree
         representation (tuple/dict/class with 'predict' method).
         """
         self.max_depth = max_depth
         self.tree = None
+        self.maxFeatures = maxFeatures
+        self.randomSeedState = randomSeedState
 
     def fit(self, X, y):
         """Student: implement recursive split building and store in self.tree"""
@@ -193,6 +195,24 @@ class DecisionTree:
         ):
             raise ValueError("max_depth must be a nonnegative integer or None")
 
+        #here I am implementing specific split of features rather than the same everytime (bagging)
+        #goal to reduce overfitting even more
+        featuresPerSplit = None
+        numCols = X.shape[1]
+        if self.maxFeatures != None:
+            if self.maxFeatures == "sqrt": 
+                featuresPerSplit = int(numCols ** .5)
+            elif isinstance(self.maxFeatures, (int, np.integer)):
+                featuresPerSplit = self.maxFeatures
+            else:
+                raise ValueError("maxFeatures has to be one of: None, 'sqrt', integer")
+        else:
+            featuresPerSplit = numCols
+
+        if not 1<= featuresPerSplit <= numCols:
+            raise ValueError("maxFeatuures must be between 1 and the number of cols")
+        randomSeed =  np.random.default_rng(self.randomSeedState)
+
         def build(rows, labels, depth):
             # Use the most common label if we stop splitting here.
             prediction = int(np.bincount(labels.astype(int), minlength=2).argmax())
@@ -202,7 +222,14 @@ class DecisionTree:
                 return prediction
 
             best_score, best_split = float("inf"), None
-            for feature in range(rows.shape[1]):
+
+            feats = None
+            if featuresPerSplit == numCols:
+                feats = range(numCols)
+            else:
+                # sorting the features before looping
+                feats = np.sort(randomSeed.choice(numCols, size= featuresPerSplit, replace=False))
+            for feature in feats:
                 values = np.unique(rows[:, feature])
                 # Try cuts halfway between different feature values.
                 for threshold in values[:-1] / 2 + values[1:] / 2:
@@ -256,7 +283,7 @@ class DecisionTree:
 
 
 class RandomForest:
-    def __init__(self, n_estimators=10, max_depth=None, sample_size=None, random_state=42):
+    def __init__(self, n_estimators=10, max_depth=None, sample_size=None, random_state=42, maxFeatures = None):
         """
         RandomForest skeleton (bagging). Students must implement fit/predict.
         The autograder expects:
@@ -267,6 +294,7 @@ class RandomForest:
         self.max_depth = max_depth
         self.sample_size = sample_size
         self.random_state = random_state
+        self.maxFeatures = maxFeatures
         self.trees = []
 
     def fit(self, X, y):
@@ -287,7 +315,7 @@ class RandomForest:
         for _ in range(self.n_estimators):
             # Allow repeated rows so each tree gets its own random sample.
             indices = rng.choice(len(X), size=sample_size, replace=True)
-            tree = DecisionTree(max_depth=self.max_depth)
+            tree = DecisionTree(maxFeatures= self.maxFeatures, randomSeedState=rng, max_depth=self.max_depth)
             tree.fit(X[indices], y[indices])
             trees.append(tree)
         self.trees = trees
