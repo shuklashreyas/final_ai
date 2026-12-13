@@ -9,6 +9,53 @@ from student_project import (
 )
 
 
+#testing the split of features in random forrest
+@pytest.mark.parametrize("maxFeatures", [0,100, .5, -5, "sqr", "sqtr"])
+def test_validation_of_tree(maxFeatures):
+    with pytest.raises(ValueError, match="maxFeatures"):
+        #building the tree below with the above parameters will raise errors 
+        tree = DecisionTree(maxFeatures=maxFeatures).fit([[0,3], [1,2]], [0, 1])
+
+
+
+#trees only looking at the constant (1s) col becomes leaves.
+#this tests to see if both features were sampled in the 25 iterations
+def test_tree_split():
+    #data
+    X = [[1,2], [1,4], [1,6], [1,8]]
+    #labels
+    Y = [0,0,1,1]
+
+    results = set()
+
+    #now here we can create any amount of trees (more the better),
+    # to test if the split actually worked
+    for seed in range(25):
+        tree = DecisionTree(max_depth=1, maxFeatures=1,randomSeedState=seed)
+
+        tree.fit(X,Y)
+        isSplit = isinstance(tree.tree, dict)
+        results.add("split" if isSplit else "leaf")
+
+    assert results == {"split", "leaf"}
+
+
+def test_same_seed():
+    path = Path(__file__).resolve().parents[1]/ "datasets"/"student-mat.csv"
+
+    data = load_data(path)
+    processedData = preprocess_data(data)
+    X = processedData.drop(columns=['at_risk'])
+    Y = processedData["at_risk"]
+
+    f1 = RandomForest(n_estimators=5,max_depth=3, maxFeatures="sqrt", random_state=0).fit(X,Y)
+    f2 = RandomForest(n_estimators=5,max_depth=3, maxFeatures="sqrt", random_state=0).fit(X,Y)
+
+    for t1, t2 in zip(f1.trees, f2.trees):
+        assert t1.tree == t2.tree
+
+
+    
 def test_tree_fit_selects_useful_feature():
     model = DecisionTree(max_depth=1)
     assert model.fit([[5, 0], [5, 1], [5, 2], [5, 3]], [0, 0, 1, 1]) is model

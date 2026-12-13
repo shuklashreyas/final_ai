@@ -210,7 +210,7 @@ class DecisionTree:
             featuresPerSplit = numCols
 
         if not 1<= featuresPerSplit <= numCols:
-            raise ValueError("maxFeatuures must be between 1 and the number of cols")
+            raise ValueError("maxFeatures must be between 1 and the number of cols")
         randomSeed =  np.random.default_rng(self.randomSeedState)
 
         def build(rows, labels, depth):
