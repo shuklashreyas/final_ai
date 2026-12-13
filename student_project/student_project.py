@@ -186,14 +186,6 @@ class DecisionTree:
     def fit(self, X, y):
         """Student: implement recursive split building and store in self.tree"""
         X, y = np.asarray(X, dtype=float), np.asarray(y)
-        if X.ndim != 2 or 0 in X.shape or not np.isfinite(X).all():
-            raise ValueError("X must be a nonempty, finite numeric matrix")
-        if y.ndim != 1 or len(y) != len(X) or not np.isin(y, [0, 1]).all():
-            raise ValueError("y must contain one binary label per row of X")
-        if self.max_depth is not None and (
-            not isinstance(self.max_depth, (int, np.integer)) or self.max_depth < 0
-        ):
-            raise ValueError("max_depth must be a nonnegative integer or None")
 
         #here I am implementing specific split of features rather than the same everytime (bagging)
         #goal to reduce overfitting even more
@@ -213,12 +205,19 @@ class DecisionTree:
             raise ValueError("maxFeatures must be between 1 and the number of cols")
         randomSeed =  np.random.default_rng(self.randomSeedState)
 
+        def gini(group):
+            # 0 means every label in the group is the same
+            p = group.mean()
+            return 2 * p * (1 - p)
+
         def build(rows, labels, depth):
-            # Use the most common label if we stop splitting here.
+            # majority label, ties go to 0
             prediction = int(np.bincount(labels.astype(int), minlength=2).argmax())
-            if np.all(labels == labels[0]) or (
-                self.max_depth is not None and depth >= self.max_depth
-            ):
+
+            # stop if the node is pure or we hit max depth
+            if np.all(labels == labels[0]):
+                return prediction
+            if self.max_depth is not None and depth >= self.max_depth:
                 return prediction
 
             best_score, best_split = float("inf"), None
@@ -231,25 +230,22 @@ class DecisionTree:
                 feats = np.sort(randomSeed.choice(numCols, size= featuresPerSplit, replace=False))
             for feature in feats:
                 values = np.unique(rows[:, feature])
-                # Try cuts halfway between different feature values.
+                # try a cut halfway between each pair of neighboring values
                 for threshold in values[:-1] / 2 + values[1:] / 2:
                     left = rows[:, feature] <= threshold
-                    n_left = int(left.sum())
-                    if n_left == 0 or n_left == len(labels):
-                        continue
-                    p_left, p_right = labels[left].mean(), labels[~left].mean()
-                    # Lower scores mean the labels in each group are more alike.
-                    score = (
-                        n_left * 2 * p_left * (1 - p_left)
-                        + (len(labels) - n_left) * 2 * p_right * (1 - p_right)
-                    ) / len(labels)
+                    n_left = left.sum()
+                    n_right = len(labels) - n_left
+                    # weighted gini of the two sides, lower is better
+                    score = (n_left * gini(labels[left]) + n_right * gini(labels[~left])) / len(labels)
                     if score < best_score:
                         best_score = score
                         best_split = (feature, threshold, left)
 
+            # every row has the same feature values, so nothing to split on
             if best_split is None:
                 return prediction
-            # A split may help only after another split below it.
+
+            # we split even if gini doesn't improve, since a later split might (e.g. XOR)
             feature, threshold, left = best_split
             return {
                 "feature": feature,
@@ -259,25 +255,19 @@ class DecisionTree:
             }
 
         self.tree = build(X, y, 0)
-        self.n_features_in_ = X.shape[1]
         return self
 
     def predict(self, X):
         """Student: implement prediction traversal using self.tree"""
-        if self.tree is None:
-            raise ValueError("DecisionTree must be fitted before prediction")
-        X = np.asarray(X, dtype=float)
-        if X.ndim != 2 or X.shape[1] != self.n_features_in_:
-            raise ValueError("X must have the same number of features as training data")
-        if not np.isfinite(X).all():
-            raise ValueError("X must contain only finite numeric values")
         predictions = []
-        for row in X:
+        for row in np.asarray(X, dtype=float):
             node = self.tree
-            # Follow each split until we reach a final label.
+            # keep going left or right until we land on a leaf (a label)
             while isinstance(node, dict):
-                branch = "left" if row[node["feature"]] <= node["threshold"] else "right"
-                node = node[branch]
+                if row[node["feature"]] <= node["threshold"]:
+                    node = node["left"]
+                else:
+                    node = node["right"]
             predictions.append(node)
         return np.asarray(predictions, dtype=int)
 
@@ -300,31 +290,20 @@ class RandomForest:
     def fit(self, X, y):
         """Student: implement bagging + DecisionTree training"""
         X, y = np.asarray(X, dtype=float), np.asarray(y)
-        if X.ndim != 2 or 0 in X.shape or not np.isfinite(X).all():
-            raise ValueError("X must be a nonempty, finite numeric matrix")
-        if y.ndim != 1 or len(y) != len(X) or not np.isin(y, [0, 1]).all():
-            raise ValueError("y must contain one binary label per row of X")
-        if self.n_estimators <= 0:
-            raise ValueError("n_estimators must be positive")
         sample_size = len(X) if self.sample_size is None else self.sample_size
-        if not isinstance(sample_size, (int, np.integer)) or sample_size <= 0:
-            raise ValueError("sample_size must be a positive integer or None")
 
         rng = np.random.default_rng(self.random_state)
-        trees = []
+        self.trees = []
         for _ in range(self.n_estimators):
-            # Allow repeated rows so each tree gets its own random sample.
+            # bootstrap sample: pick rows at random, repeats allowed
             indices = rng.choice(len(X), size=sample_size, replace=True)
             tree = DecisionTree(maxFeatures= self.maxFeatures, randomSeedState=rng, max_depth=self.max_depth)
             tree.fit(X[indices], y[indices])
-            trees.append(tree)
-        self.trees = trees
+            self.trees.append(tree)
         return self
 
     def predict(self, X):
         """Student: implement majority-vote across self.trees"""
-        if not self.trees:
-            raise ValueError("RandomForest must be fitted before prediction")
         votes = np.asarray([tree.predict(X) for tree in self.trees])
-        # Predict 1 only if more than half the trees vote for it; ties give 0.
+        # predict 1 if more than half the trees say 1, ties go to 0
         return (votes.sum(axis=0) > len(self.trees) / 2).astype(int)

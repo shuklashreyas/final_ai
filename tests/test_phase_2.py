@@ -38,7 +38,7 @@ def test_selection_and_preprocessing_are_refit_inside_inner_folds(monkeypatch):
     monkeypatch.setattr(baselines, "preprocess_train_val", record_preprocess)
     monkeypatch.setattr(baselines, "select_features", record_select)
     probs = baselines.out_of_fold_probs(
-        partial(baselines.raw_fold_probabilities, baselines.selected_gb_probabilities),
+        partial(baselines.preprocess_then_predict, baselines.selected_gb_probabilities),
         train_df, (train_df["G3"] < 10).astype(int),
     )
     assert len(selection_rows) == baselines.INNER_FOLDS
