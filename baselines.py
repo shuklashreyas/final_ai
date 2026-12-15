@@ -92,7 +92,7 @@ def rf_probabilities(X_fit, y_fit, X_new):
     model = RandomForest(random_state=SEED).fit(X_fit, y_fit)
     return np.mean([tree.predict(X_new) for tree in model.trees], axis=0)
 
-
+# here balanced weights are used so the minority at-risk class isn't ignored
 def logistic_probabilities(X_fit, y_fit, X_new):
     model = LogisticRegression(class_weight="balanced", max_iter=1000, random_state=SEED)
     return model.fit(X_fit, y_fit).predict_proba(X_new)[:, 1]
@@ -101,6 +101,7 @@ def logistic_probabilities(X_fit, y_fit, X_new):
 def stacking_probabilities(train_df, y_train, val_df):
     train_scores = []
     val_scores = []
+    #iterating over the base models to build the meta model for stacking
     for model in [rf_probabilities, gb_probabilities, logistic_probabilities]:
         predict = partial(preprocess_then_predict, model)
         # training scores come from models that didn't see those rows (inner folds)
