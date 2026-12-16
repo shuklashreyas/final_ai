@@ -2,6 +2,10 @@
 
 This repo contains the starter code and tests for the Foundations of AI project.
 
+### Team and Submission
+
+Shreyas Shukla is enrolled in CS5100, and Alexander Weinberger is enrolled in CS4100. We are project partners and collaborated on this project, completing 7 scope points. We submitted individually because Gradescope did not allow us to add each other as collaborators. (Professor Stern instructed us to include this note.)
+
 ### Project Instructions
 
 Please read the Phase 1 project guides before coding:
