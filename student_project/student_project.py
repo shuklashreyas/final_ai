@@ -36,18 +36,19 @@ def load_data(path=None):
     Currently this function is left as a TODO for you to implement.
     """
     if path is None:
-        # Find data from the project folder, even when run from somewhere else.
+        # Global path regardless of machine
         root = Path(__file__).resolve().parents[1]
+
         candidates = [
             root / "student-mat-mini.csv",
             root / "datasets" / "student-mat-mini.csv",
             root / "datasets" / "student-mat.csv",
-            root / "student-mat.csv",
-        ]
+            root / "student-mat.csv",]
         # Use the first file found in this order.
         path = next((p for p in candidates if p.exists()), None)
         if path is None:
             raise FileNotFoundError(f"No dataset found; looked in: {[str(p) for p in candidates]}")
+
     path = Path(path)
     # The mini file uses commas; the full file uses semicolons.
     sep = "," if "mini" in path.name else ";"
@@ -75,7 +76,8 @@ def compute_correlations():
 
     TODO: implement using load_data().
     """
-    return load_data().corr(numeric_only=True)
+    data = load_data()
+    return data.corr(numeric_only=True)
 
 
 def preprocess_data(df):
@@ -97,7 +99,7 @@ def preprocess_data(df):
 
 def preprocess_train_val(train_df, val_df):
     """
-    Like preprocess_data, but every statistic comes from train_df only and is then applied to both frames.
+    This is similar to preprocess_data, but every statistic comes from train_df only (applied to both frames)
     Returns (train_processed, val_processed)
     """
     # Mark students with a final grade below 10 as at risk.
@@ -162,7 +164,7 @@ def train_gb_pipeline(X_train=None, y_train=None):
     preprocessor = ColumnTransformer(colTransformerList)
     model = Pipeline([
         ("preprocessor", preprocessor),
-        # Use the same seed to get repeatable results.
+        # Use the same seed to get repeatable results. This was helpful for collaborative dev and experimenting
         ("classifier", GradientBoostingClassifier(random_state=42)),
     ])
     return model.fit(X_train, y_train)
@@ -186,8 +188,8 @@ class DecisionTree:
         """Student: implement recursive split building and store in self.tree"""
         X, y = np.asarray(X, dtype=float), np.asarray(y)
 
-        #here I am implementing specific split of features rather than the same everytime (bagging)
-        #goal to reduce overfitting even more
+        #here I am implementing a split of features per tree (feature subsampling) rather than the same everytime
+        #goal to reduce overfitting even more and vary the data per tree for a possible stronger model
         featuresPerSplit = None
         numCols = X.shape[1]
         if self.maxFeatures != None:
@@ -240,7 +242,7 @@ class DecisionTree:
                         best_score = score
                         best_split = (feature, threshold, left)
 
-            # every row has the same feature values, so nothing to split on
+            # every row has the same feature values (so nothing to split on)
             if best_split is None:
                 return prediction
 
