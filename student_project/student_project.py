@@ -50,9 +50,8 @@ def load_data(path=None):
             raise FileNotFoundError(f"No dataset found; looked in: {[str(p) for p in candidates]}")
 
     path = Path(path)
-    # The mini file uses commas; the full file uses semicolons.
-    sep = "," if "mini" in path.name else ";"
-    return pd.read_csv(path, sep=sep)
+    #using engine=python allows pandas to automatically detect the files' delimiters
+    return pd.read_csv(path, sep=None, engine= "python")
 
 
 # -------------------------
